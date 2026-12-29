@@ -37,7 +37,7 @@ class MainActivity : Activity() {
             textSize = 13f; setTextColor(0xFF77736A.toInt())
         })
         val search = EditText(this).apply {
-            hint = "Cari catatan"; singleLine = true
+            hint = "Cari catatan"; setSingleLine(true)
             setPadding(dp(14), 0, dp(14), 0)
             setBackgroundColor(0xFFFFF1C9.toInt())
         }
