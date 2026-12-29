@@ -2,6 +2,14 @@ package id.memo.notes
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+import android.util.Base64
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -13,14 +21,15 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("memo_local", MODE_PRIVATE) }
     private lateinit var notesContainer: LinearLayout
     private val notes = mutableListOf<Note>()
+    private val dpm by lazy { getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager }
+    private val admin by lazy { ComponentName(this, MemoAdminReceiver::class.java) }
     data class Note(val title: String, val body: String, val updated: Long)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        loadNotes()
-        showHome()
+        if (dpm.isProfileOwnerApp(packageName)) showManagedProfileHome() else { loadNotes(); showHome() }
     }
 
     private fun showHome() {
@@ -98,10 +107,14 @@ class MainActivity : Activity() {
 
     private fun showSettings() {
         AlertDialog.Builder(this).setTitle("Pengaturan")
-            .setItems(arrayOf("Atur PIN akses", "Tentang Memo")) { _, which ->
-                if (which == 0) setPinDialog() else AlertDialog.Builder(this).setTitle("Tentang Memo")
-                    .setMessage("Memo adalah aplikasi catatan sederhana. Fitur profil aplikasi terkelola masih dalam tahap pengembangan.")
-                    .setPositiveButton("Tutup", null).show()
+            .setItems(arrayOf("Siapkan ruang privat", "Atur PIN akses", "Tentang Memo")) { _, which ->
+                when (which) {
+                    0 -> provisionWorkProfile()
+                    1 -> setPinDialog()
+                    else -> AlertDialog.Builder(this).setTitle("Tentang Memo")
+                        .setMessage("Aplikasi yang dikunci harus dipasang di Work Profile. Salinan aplikasi di profil pribadi tidak terpengaruh.")
+                        .setPositiveButton("Tutup", null).show()
+                }
             }.show()
     }
 
@@ -115,10 +128,126 @@ class MainActivity : Activity() {
             .setView(input).setPositiveButton("Simpan") { _, _ ->
                 val pin = input.text.toString()
                 if (pin.length == 6 && pin.all { it.isDigit() }) {
-                    prefs.edit().putString("access_pin", pin).apply()
-                    Toast.makeText(this, "PIN tersimpan", Toast.LENGTH_SHORT).show()
+                    val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                    prefs.edit().putString("pin_salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+                        .putString("pin_hash", hashPin(pin, salt)).remove("access_pin").apply()
+                    Toast.makeText(this, "PIN tersimpan.", Toast.LENGTH_SHORT).show()
                 } else Toast.makeText(this, "PIN harus 6 digit", Toast.LENGTH_LONG).show()
             }.setNegativeButton("Batal", null).show()
+    }
+
+
+    private fun provisionWorkProfile() {
+        val intent = Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE).apply {
+            putExtra(DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME, admin)
+        }
+        try { startActivityForResult(intent, 401) }
+        catch (_: Exception) { Toast.makeText(this, "Perangkat tidak mendukung atau tidak mengizinkan Work Profile.", Toast.LENGTH_LONG).show() }
+    }
+
+    @Deprecated("Managed profile provisioning result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 401 && resultCode != RESULT_OK) {
+            Toast.makeText(this, "Penyiapan Work Profile dibatalkan atau tidak tersedia.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showManagedProfileHome() {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            setBackgroundColor(0xFFFFFBF1.toInt())
+        }
+        page.addView(TextView(this).apply {
+            text = "Ruang privat"; textSize = 26f; setTextColor(0xFF25231D.toInt())
+        })
+        page.addView(TextView(this).apply {
+            text = "Hanya aplikasi yang dipasang di Work Profile yang dapat ditangguhkan. Salinan di profil pribadi tetap berjalan."
+            textSize = 14f; setTextColor(0xFF6B665C.toInt())
+        })
+        page.addView(Button(this).apply { text = "Atur PIN ruang privat"; setOnClickListener { setPinDialog() } },
+            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(14) })
+        page.addView(Button(this).apply { text = "Kunci aplikasi terpilih"; setOnClickListener { suspendSelectedApps() } },
+            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        page.addView(Button(this).apply { text = "Buka aplikasi (perlu PIN)"; setOnClickListener { unlockAppsDialog() } },
+            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        page.addView(TextView(this).apply {
+            text = "Aplikasi di Work Profile"; textSize = 18f; setTextColor(0xFF25231D.toInt())
+            setPadding(0, dp(18), 0, dp(8))
+        })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        val selected = prefs.getStringSet("selected_packages", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(launcher, PackageManager.MATCH_ALL)
+            .mapNotNull { it.activityInfo?.applicationInfo }
+            .filter { it.packageName != packageName }
+            .distinctBy { it.packageName }
+            .sortedBy { packageManager.getApplicationLabel(it).toString().lowercase() }
+        if (apps.isEmpty()) list.addView(TextView(this).apply {
+            text = "Belum ada aplikasi lain. Pasang aplikasi melalui Play Store di profil kerja."
+        })
+        apps.forEach { app ->
+            list.addView(CheckBox(this).apply {
+                text = packageManager.getApplicationLabel(app).toString()
+                isChecked = selected.contains(app.packageName)
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) selected.add(app.packageName) else selected.remove(app.packageName)
+                    prefs.edit().putStringSet("selected_packages", selected.toSet()).apply()
+                }
+            })
+        }
+        setContentView(page)
+    }
+
+    private fun suspendSelectedApps() {
+        val selected = prefs.getStringSet("selected_packages", emptySet())?.toTypedArray() ?: emptyArray()
+        if (selected.isEmpty()) { Toast.makeText(this, "Pilih minimal satu aplikasi.", Toast.LENGTH_SHORT).show(); return }
+        try {
+            val failed = dpm.setPackagesSuspended(admin, selected, true)
+            prefs.edit().putStringSet("suspended_packages", selected.filterNot { failed.contains(it) }.toSet()).apply()
+            Toast.makeText(this, "Berhasil menangguhkan ${selected.size - failed.size} aplikasi. Gagal: ${failed.size}.", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Gagal menangguhkan aplikasi: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun unlockAppsDialog() {
+        val input = EditText(this).apply {
+            hint = "PIN 6 digit"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        AlertDialog.Builder(this).setTitle("Buka ruang privat").setView(input)
+            .setPositiveButton("Buka") { _, _ ->
+                if (!verifyPin(input.text.toString())) {
+                    Toast.makeText(this, "PIN salah atau belum diatur.", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val locked = prefs.getStringSet("suspended_packages", emptySet())?.toTypedArray() ?: emptyArray()
+                try {
+                    val failed = dpm.setPackagesSuspended(admin, locked, false)
+                    prefs.edit().remove("suspended_packages").apply()
+                    Toast.makeText(this, "Perintah buka dikirim. Gagal: ${failed.size}.", Toast.LENGTH_LONG).show()
+                    showManagedProfileHome()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Gagal membuka aplikasi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }.setNegativeButton("Batal", null).show()
+    }
+
+    private fun hashPin(pin: String, salt: ByteArray): String {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 120000, 256)
+        return try {
+            Base64.encodeToString(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec).encoded, Base64.NO_WRAP)
+        } finally { spec.clearPassword() }
+    }
+
+    private fun verifyPin(pin: String): Boolean {
+        if (pin.length != 6 || !pin.all { it.isDigit() }) return false
+        val saltText = prefs.getString("pin_salt", null) ?: return false
+        val expected = prefs.getString("pin_hash", null) ?: return false
+        return hashPin(pin, Base64.decode(saltText, Base64.NO_WRAP)) == expected
     }
 
     private fun loadNotes() {
