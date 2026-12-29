@@ -1,14 +1,10 @@
 # Memo Android
 
-Memo adalah aplikasi catatan sederhana dengan ikon sticky-notes pastel kuning.
+Memo adalah aplikasi catatan sederhana dengan fondasi Android Managed Work Profile.
 
-## Build awal 0.1.0
-- Membuat, mengedit, dan menghapus catatan.
-- Penyimpanan lokal dan pencarian catatan.
-- Pengaturan PIN tahap awal.
-- GitHub Actions untuk build APK debug.
+## Fitur dasar
+- Membuat, mengedit, menghapus, mencari, dan menyimpan catatan lokal.
+- Pengaturan PIN awal (versi lama menyimpan PIN secara lokal dan tidak boleh dianggap aman).
 
 ## Batasan keamanan
-Build ini belum mengimplementasikan Android Work Profile atau isolasi aplikasi lain. PIN tahap awal disimpan sebagai preferensi lokal biasa dan **tidak boleh dianggap sebagai penyimpanan rahasia yang aman**. Memo belum dapat menghentikan aplikasi lain, memblokir notifikasinya, atau menjamin proses latar belakangnya berhenti.
-
-Fitur isolasi memerlukan rancangan Android Enterprise / Device Policy Controller dan pengujian pada perangkat sasaran. Jangan gunakan build ini untuk mengklaim aplikasi lain sudah tersembunyi atau terisolasi.
+Memo belum dapat menghentikan aplikasi yang terpasang di profil pribadi. Implementasi Work Profile membutuhkan DPC yang diprovisikan sebagai Profile Owner, dan hanya dapat menangguhkan salinan aplikasi di dalam profil kerja. Pengguna perlu memasang aplikasi target di Work Profile. Build debug bukan rilis produksi.
